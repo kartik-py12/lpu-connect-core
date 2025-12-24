@@ -1,0 +1,10 @@
+__pycache__/
+build/
+dist/
+*.spec
+*.exe
+venv/
+lpu_config.json
+webApp/
+main.py
+lpu_app.py
