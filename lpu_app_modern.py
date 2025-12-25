@@ -14,7 +14,8 @@ import json
 
 # --- CONFIGURATION ---
 LOGIN_URL = "https://internet.lpu.in/24online/servlet/E24onlineHTTPClient"
-TARGET_NETWORKS = ["LPU", "Hostel"]
+# This list covers all networks containing these keywords
+TARGET_NETWORKS = ["LPU", "Hostel"] 
 CONFIG_FILE = "lpu_config.json"
 
 # --- THEME SETUP ---
@@ -121,30 +122,70 @@ class LPUConnectApp(ctk.CTk):
         self.btn_connect.configure(state="disabled", text="Connecting...", fg_color="#222222")
         threading.Thread(target=self.run_connection_logic).start()
 
+    def get_current_wifi(self):
+        """Returns the SSID of the currently connected WiFi network."""
+        try:
+            # We use netsh to find the current connection
+            result = subprocess.run("netsh wlan show interfaces", shell=True, capture_output=True, text=True)
+            # Regex to find "SSID : Name"
+            match = re.search(r"^\s*SSID\s*:\s*(.+)$", result.stdout, re.MULTILINE)
+            if match:
+                return match.group(1).strip()
+        except:
+            pass
+        return None
+
     def run_connection_logic(self):
         self.log("Initializing Handshake...")
         
-        # 1. Try connecting to WiFi hardware
-        wifi_result = self.connect_to_best_wifi()
-        
-        # 2. Check if we are ALREADY online (browser might have done it)
+        # --- STEP 1: SMART NETWORK SWITCHING ---
+        current_ssid = self.get_current_wifi()
+        wifi_connected = False
+
+        # Check if we are ALREADY on a target network (matches 'LPU' or 'Hostel')
+        if current_ssid and any(target.lower() in current_ssid.lower() for target in TARGET_NETWORKS):
+            self.log(f"Already on target WiFi: {current_ssid}")
+            wifi_connected = True
+        else:
+            # We are on the wrong network (or disconnected). Switch now.
+            if current_ssid:
+                self.log(f"Wrong Network ({current_ssid}). Switching...")
+            else:
+                self.log("WiFi Disconnected. Connecting...")
+                
+            wifi_connected = self.connect_to_best_wifi()
+
+        # --- STEP 2: INTERNET CHECK (REAL) ---
+        # We perform the check even if we just switched, to confirm status.
         if self.check_internet():
             self.log("✅ Already Connected to Internet!")
             self.btn_connect.configure(state="normal", text="Connected", fg_color="#10b981")
             return
 
-        # 3. If not online, try logging in
-        if wifi_result:
+        # --- STEP 3: LOGIN SEQUENCE ---
+        # If we have a valid WiFi connection but NO internet, we must log in.
+        if wifi_connected:
+            self.log("⚠️ Online but Auth Required. Logging in...")
             self.login_to_lpu()
         else:
-            self.log("Failed: No Network Found")
+            self.log("Failed: Could not connect to LPU WiFi")
             self.btn_connect.configure(state="normal", text="Connect Now", fg_color="#3b82f6")
 
     def check_internet(self):
+        """
+        Robust check: uses generate_204 to detect captive portals.
+        Returns True ONLY if we have full internet access.
+        """
         try:
-            # Quick ping to Google to see if internet works
-            requests.get("http://www.google.com", timeout=3)
-            return True
+            # This URL returns HTTP 204 (No Content) if successful.
+            # If intercepted by LPU Login Page, it will return HTTP 200.
+            url = "http://www.gstatic.com/generate_204"
+            response = requests.get(url, timeout=3)
+            
+            if response.status_code == 204:
+                return True
+            else:
+                return False # We got a page (login portal), so we are NOT connected.
         except:
             return False
 
@@ -166,22 +207,23 @@ class LPUConnectApp(ctk.CTk):
         saved = self.get_saved_profiles()
         targets = [net for net in visible if net in saved]
 
-        target_wifi = next((t for t in targets if any(x in t.lower() for x in TARGET_NETWORKS)), targets[0] if targets else None)
+        # Finds the first network that contains "LPU" or "Hostel"
+        target_wifi = next((t for t in targets if any(x.lower() in t.lower() for x in TARGET_NETWORKS)), targets[0] if targets else None)
         
         if not target_wifi: return False
 
         self.log(f"Target Locked: {target_wifi}")
         subprocess.run(f'netsh wlan connect name="{target_wifi}"', shell=True, capture_output=True)
         
-        self.log("Obtaining IP (10s)...") 
-        time.sleep(10) # Increased to 10s for stability
+        self.log("Obtaining IP (8s)...") 
+        time.sleep(8) 
         return True
 
     def login_to_lpu(self):
         user = self.user_entry.get()
         pwd = self.pass_entry.get()
         
-        # --- FIX: AUTO APPEND DOMAIN ---
+        # Auto-append domain if missing
         if "@" not in user:
             user = f"{user}@lpu.com"
             self.log(f"Auto-corrected ID to: {user}")
@@ -206,12 +248,20 @@ class LPUConnectApp(ctk.CTk):
                 self.btn_connect.configure(state="normal", text="Retry", fg_color="#ef4444")
             else:
                 self.log(f"Server Response: {response.status_code}")
-                self.btn_connect.configure(state="normal", text="Retry", fg_color="#3b82f6")
+                # Even if the text doesn't match, we check internet one last time
+                if self.check_internet():
+                     self.log("SUCCESS: Access Granted 🔓")
+                     self.btn_connect.configure(state="normal", text="Connected", fg_color="#10b981")
+                else:
+                     self.btn_connect.configure(state="normal", text="Retry", fg_color="#3b82f6")
         except Exception as e:
             self.log("Server Unreachable (Check WiFi Signal)")
             self.btn_connect.configure(state="normal", text="Retry", fg_color="#3b82f6")
 
 if __name__ == "__main__":
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('kartik.lpu.connect.v2.1')
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('kartik.lpu.connect.v2.1')
+    except:
+        pass
     app = LPUConnectApp()
     app.mainloop()
